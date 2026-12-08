@@ -32,14 +32,39 @@ customers_df = spark.createDataFrame(
     ["customer_id", "customer_name", "segment"]
 )
 
-# Join orders with customer profiles
+# Join orders with customer profiles.
+# NOTE: Both orders_df and customers_df declare a column named "customer_id".
+# Dropping the duplicate "customer_id" from the right-hand side (customers_df)
+# BEFORE the join ensures the resulting DataFrame contains exactly one
+# unambiguous "customer_id" column (sourced from orders_df). This prevents
+# Catalyst's AnalysisException: [AMBIGUOUS_REFERENCE] when later referencing
+# F.col("customer_id") in .select().
 enriched_orders = orders_df.join(
-    customers_df,
+    customers_df.drop("customer_id"),
     orders_df.customer_id == customers_df.customer_id,
     "inner"
 )
 
-# Select final fields for downstream reporting
+# Defensive schema-validation step: after every join, assert there are no
+# duplicate column names in the output. This converts silent schema
+# corruption (which would otherwise surface later as a cryptic
+# AMBIGUOUS_REFERENCE deep in a downstream .select()) into a loud,
+# diagnosable failure right at the join site.
+if len(enriched_orders.columns) != len(set(enriched_orders.columns)):
+    duplicate_columns = [
+        col for col in set(enriched_orders.columns)
+        if enriched_orders.columns.count(col) > 1
+    ]
+    raise ValueError(
+        "Duplicate column names detected in enriched_orders after join: "
+        f"{duplicate_columns}. This will cause AMBIGUOUS_REFERENCE errors "
+        "in downstream select() calls. Drop or alias the duplicate columns "
+        "before joining."
+    )
+
+# Select final fields for downstream reporting.
+# All references are now unambiguous because the join above eliminated the
+# duplicate "customer_id" column from customers_df prior to the join.
 final_df = enriched_orders.select(
     F.col("customer_id"),
     F.col("order_id"),
